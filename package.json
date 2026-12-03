@@ -12,7 +12,8 @@
     "start": "tsx src/server/server.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "tsx --test src/domain/orcamento.test.ts src/server/domain/dominio.test.ts"
   },
   "dependencies": {
     "cors": "^2.8.5",
