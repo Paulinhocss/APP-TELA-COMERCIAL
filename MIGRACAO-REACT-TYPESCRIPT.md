@@ -32,3 +32,19 @@ Quando uma area existente for alterada, migrar aquele bloco do adaptador legado 
 - O campo `#filial` passou para o cartão de filial no topo, com o mesmo ID e o mesmo gatilho `alterarFilialOrcamento` no evento change.
 - Páginas carregadas por rota (`React.lazy`), para o CSS de uma tela não afetar a outra.
 - `package-lock.json` passa a ser versionado (`npm ci` reproduzível).
+
+## Fase 3 · servidor modular e regras testadas (03/12/2026)
+
+O antigo `src/server/server.ts` (2.040 linhas) foi dividido sem alterar código de negócio
+(as 1.718 linhas de lógica foram movidas idênticas; as 18 rotas mantêm a mesma ordem):
+
+- `server.ts`: só sobe a porta. `env.ts` carrega o `.env` antes de tudo. `app.ts` monta o Express.
+- `db/conexao.ts`: pool SQL Server.
+- `domain/`: funções puras (`solicitacao.ts` interpretação/score, `motorPreco.ts` motor S2.1 e múltiplos, `rascunho.ts`).
+- `repositories/`: leituras SQL (`produtos`, `clientes`, `pagamento`, `alcada`).
+- `services/homologacao.ts`: Deak × TESTE.
+- `routes/`: uma função `registrarRotasX(app)` por área.
+
+No front, as regras puras do motor homologado (cálculo do item, margem S2.2, alçada,
+mínimo/múltiplo) foram para `src/domain/orcamento.ts`, tipadas; o legado chama esse módulo.
+Testes: `npm test` (node:test via tsx).
