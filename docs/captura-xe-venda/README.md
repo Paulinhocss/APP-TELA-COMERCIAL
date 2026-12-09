@@ -6,6 +6,8 @@ Objetivo: registrar todo o SQL que o Deak executa numa venda completa (orçament
 
 ## Arquivos
 
+**Atalho:** `CAPTURA_COMPLETA.sql` faz tudo num arquivo só (descobrir conexões, criar a sessão, capturar 15 min, parar, ler a captura e apagar a sessão). As instruções estão no cabeçalho dele. Os arquivos abaixo são a versão passo a passo.
+
 | Arquivo | Para quê |
 |---|---|
 | `00_descobrir_conexao_deak.sql` | Descobre host, programa e login com que o Deak conecta |
