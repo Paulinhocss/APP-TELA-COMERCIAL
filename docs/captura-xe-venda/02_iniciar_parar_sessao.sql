@@ -21,7 +21,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.dm_xe_sessions WHERE name = N'XE_Deak_Venda')
     ALTER EVENT SESSION [XE_Deak_Venda] ON SERVER STATE = START;
 
 SELECT 'XE_MARCA 00 - inicio da captura';
-PRINT 'Captura iniciada as ' + CONVERT(varchar(8), GETDATE(), 108) + ', para as ' + CONVERT(varchar(8), DATEADD(SECOND, DATEDIFF(SECOND, 0, CAST(@Duracao AS time)), GETDATE()), 108);
+PRINT 'Captura iniciada as ' + CONVERT(varchar(8), GETDATE(), 108) + ', para as ' + CONVERT(varchar(8), DATEADD(SECOND, DATEDIFF(SECOND, '00:00:00', @Duracao), GETDATE()), 108);
 RAISERROR('Pode iniciar a venda no Deak. Use outra aba para os marcadores.', 0, 1) WITH NOWAIT;
 
 WAITFOR DELAY @Duracao;
