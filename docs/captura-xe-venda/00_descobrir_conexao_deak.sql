@@ -24,3 +24,18 @@ ORDER BY s.host_name, s.program_name;
 
 -- Versao do SQL Server (XE com estes eventos exige 2012 ou superior)
 SELECT versao = @@VERSION;
+
+-- Sessoes do Deak que parecem ser dos vendedores ANDRESSA / ANDERSON C
+-- (se o nome aparecer no host, no programa ou no login, ja sabemos o que filtrar)
+SELECT s.session_id, s.host_name, s.program_name, s.login_name, s.login_time
+FROM sys.dm_exec_sessions AS s
+WHERE s.is_user_process = 1
+  AND s.database_id = DB_ID(N'deak')
+  AND (   s.host_name    LIKE N'%ANDRESSA%' OR s.host_name    LIKE N'%ANDERSON%'
+       OR s.program_name LIKE N'%ANDRESSA%' OR s.program_name LIKE N'%ANDERSON%'
+       OR s.login_name   LIKE N'%ANDRESSA%' OR s.login_name   LIKE N'%ANDERSON%');
+
+-- Confirma como os dois estao cadastrados como usuarios do Deak (leitura)
+SELECT U.Usuario, U.Grupo, U.Funcao
+FROM deak.dbo.Usuario AS U
+WHERE U.Usuario LIKE N'ANDRESSA%' OR U.Usuario LIKE N'ANDERSON%';

@@ -12,8 +12,9 @@
   ANTES DE RODAR:
   1) Crie a pasta @Pasta no SERVIDOR SQL (nao na sua maquina) e garanta que a conta
      do servico do SQL Server tem permissao de escrita nela.
-  2) Preencha @Host / @App / @Login com o resultado do script 00.
-     Preencha pelo menos @Host para nao misturar vendas de outros usuarios.
+  2) Preencha @Hosts / @Apps / @Logins com o resultado do script 00.
+     Preencha pelo menos @Hosts (maquinas dos vendedores) para nao misturar outros usuarios.
+     Cada lista aceita varios valores separados por virgula (OR entre eles).
 
   MARCADORES DE ETAPA:
   Qualquer comando com o texto XE_MARCA tambem e capturado, de qualquer host/banco.
@@ -23,20 +24,46 @@
 USE master;
 GO
 
-DECLARE @Banco nvarchar(128) = N'deak';
-DECLARE @Host  nvarchar(128) = N'';        -- ex.: N'VENDAS01'  (vazio = qualquer maquina)
-DECLARE @App   nvarchar(128) = N'';        -- ex.: N'Deak.exe'  (vazio = qualquer programa)
-DECLARE @Login nvarchar(128) = N'';        -- ex.: N'deak'      (vazio = qualquer login)
-DECLARE @Pasta nvarchar(260) = N'C:\XE\';  -- pasta NO SERVIDOR SQL, terminando com \
+DECLARE @Banco  nvarchar(128) = N'deak';
+-- Listas separadas por virgula. Vazio = nao filtra por aquele item.
+-- Vendedores ANDRESSA e ANDERSON C: coloque aqui as MAQUINAS deles (host_name do script 00).
+-- Se o Deak conectar com um login SQL proprio por usuario, use @Logins em vez de @Hosts.
+DECLARE @Hosts  nvarchar(max) = N'';        -- ex.: N'VENDAS-ANDRESSA,VENDAS-ANDERSON'
+DECLARE @Apps   nvarchar(max) = N'';        -- ex.: N'Deak.exe'
+DECLARE @Logins nvarchar(max) = N'';        -- ex.: N'ANDRESSA,ANDERSON C'
+DECLARE @Pasta  nvarchar(260) = N'C:\XE\';  -- pasta NO SERVIDOR SQL, terminando com \
 
 ------------------------------------------------------------------------------
 DECLARE @q nvarchar(10) = N'''';
-DECLARE @Filtro nvarchar(max) =
-      N'(sqlserver.database_name = N' + @q + REPLACE(@Banco, @q, @q+@q) + @q
-    + CASE WHEN @Host  <> N'' THEN N' AND sqlserver.client_hostname = N' + @q + REPLACE(@Host,  @q, @q+@q) + @q ELSE N'' END
-    + CASE WHEN @App   <> N'' THEN N' AND sqlserver.client_app_name = N' + @q + REPLACE(@App,   @q, @q+@q) + @q ELSE N'' END
-    + CASE WHEN @Login <> N'' THEN N' AND sqlserver.username = N'        + @q + REPLACE(@Login, @q, @q+@q) + @q ELSE N'' END
-    + N') OR sqlserver.like_i_sql_unicode_string(sqlserver.sql_text, N' + @q + N'%XE_MARCA%' + @q + N')';
+
+-- monta "(campo = N'a' OR campo = N'b')" para cada lista preenchida
+DECLARE @Listas TABLE (campo nvarchar(60), lista nvarchar(max));
+INSERT @Listas VALUES (N'sqlserver.client_hostname', @Hosts),
+                      (N'sqlserver.client_app_name', @Apps),
+                      (N'sqlserver.username',        @Logins);
+
+DECLARE @Filtro nvarchar(max) = N'(sqlserver.database_name = N' + @q + REPLACE(@Banco, @q, @q+@q) + @q;
+DECLARE @campo nvarchar(60), @lista nvarchar(max), @item nvarchar(256), @grupo nvarchar(max), @pos int;
+DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT campo, lista FROM @Listas WHERE LTRIM(RTRIM(lista)) <> N'';
+OPEN c; FETCH c INTO @campo, @lista;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    SET @grupo = N''; SET @lista = @lista + N',';
+    WHILE LEN(@lista) > 0
+    BEGIN
+        SET @pos   = CHARINDEX(N',', @lista);
+        SET @item  = LTRIM(RTRIM(LEFT(@lista, @pos - 1)));
+        SET @lista = SUBSTRING(@lista, @pos + 1, 2147483647);
+        IF @item <> N''
+            SET @grupo = @grupo + CASE WHEN @grupo = N'' THEN N'' ELSE N' OR ' END
+                       + @campo + N' = N' + @q + REPLACE(@item, @q, @q+@q) + @q;
+    END
+    IF @grupo <> N'' SET @Filtro = @Filtro + N' AND (' + @grupo + N')';
+    FETCH c INTO @campo, @lista;
+END
+CLOSE c; DEALLOCATE c;
+
+SET @Filtro = @Filtro + N') OR sqlserver.like_i_sql_unicode_string(sqlserver.sql_text, N' + @q + N'%XE_MARCA%' + @q + N')';
 
 DECLARE @Acoes nvarchar(max) = N'ACTION (
         package0.event_sequence,
