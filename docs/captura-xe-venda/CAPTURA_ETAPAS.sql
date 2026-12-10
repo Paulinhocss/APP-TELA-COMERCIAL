@@ -12,12 +12,12 @@
     ETAPA 3 - MARCAR etapa da venda (opcional, quantas vezes quiser)
     ETAPA 4 - CONFERIR (status e quantos eventos ja foram gravados)
     ETAPA 5 - PARAR a captura
-    ETAPA 6 - GERAR BASE (le a captura, grava em aplicacoes e mostra as grades)
+    ETAPA 6A/6B/6C/6D - GERAR BASE em partes (carregar, converter, resumir, exportar)
     ETAPA 7 - EXCLUIR a sessao
     ETAPA 8 - LIMPAR a base gerada (opcional, quando a analise acabar)
 
   So observa o Deak: nada e gravado no banco deak. A ETAPA 6 grava a captura
-  numa tabela do banco auxiliar aplicacoes (dbo.Aplicativo_XE_CapturaVendaDeak).
+  em tabelas do banco auxiliar aplicacoes (dbo.Aplicativo_XE_CapturaVendaDeak*).
   Os arquivos .xel ficam na pasta de LOG do SQL Server (a conta do servico sempre grava la).
 */
 
@@ -228,62 +228,165 @@ GO
 
 
 /* =====================================================================
-   ETAPA 6 - GERAR BASE
-   Le os .xel, grava em aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak
-   (recriada a cada execucao) e mostra 2 grades:
-     RESUMO  - spids em que o SQL cita os vendedores de @Vendedores
-     CAPTURA - todos os eventos -> botao direito > Salvar Resultados Como... > CSV
+   ETAPA 6 - GERAR BASE (em 4 partes, para capturas grandes)
+   Pode rodar de novo quantas vezes precisar: cada parte continua de onde parou
+   e nao apaga os arquivos .xel. Grava so no banco auxiliar aplicacoes.
    ===================================================================== */
+
+/* ---------------------------------------------------------------------
+   ETAPA 6A - CARREGAR OS ARQUIVOS .xel (um arquivo por vez, sem converter)
+   Cria aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto.
+   Se cair no meio, rode de novo: os arquivos ja carregados sao pulados.
+   --------------------------------------------------------------------- */
 USE master;
 SET NOCOUNT ON;
-DECLARE @Vendedores nvarchar(max) = N'ANDRESSA,ANDERSON C';    -- nomes como em deak.dbo.Usuario
-DECLARE @msg nvarchar(2000), @Arquivo nvarchar(400);
-DECLARE @lista nvarchar(max), @item nvarchar(256), @pos int;
+DECLARE @msg nvarchar(2000), @Arquivo nvarchar(400), @Pasta nvarchar(400), @Prefixo nvarchar(200), @f nvarchar(400), @n int;
 
-SELECT @Arquivo = REPLACE(CAST(f.value AS nvarchar(400)), N'.xel', N'*.xel')
+SELECT @Arquivo = CAST(f.value AS nvarchar(400))
 FROM sys.server_event_sessions AS s
 JOIN sys.server_event_session_fields AS f ON f.event_session_id = s.event_session_id AND f.name = N'filename'
 WHERE s.name = N'XE_Deak_Venda';
 
-IF @Arquivo IS NULL
+IF @Arquivo IS NOT NULL
 BEGIN
-    RAISERROR(N'ETAPA 6: sessao XE_Deak_Venda nao encontrada (ja foi excluida?). A ETAPA 6 precisa vir antes da 7.', 16, 1);
+    SET @Pasta   = LEFT(@Arquivo, LEN(@Arquivo) - CHARINDEX(N'\', REVERSE(@Arquivo)) + 1);
+    SET @Prefixo = REPLACE(RIGHT(@Arquivo, CHARINDEX(N'\', REVERSE(@Arquivo)) - 1), N'.xel', N'');
+END
+ELSE
+BEGIN   -- sessao ja excluida: procura na pasta de LOG a rodada mais recente
+    SET @Pasta = CAST(SERVERPROPERTY('ErrorLogFileName') AS nvarchar(400));
+    SET @Pasta = LEFT(@Pasta, LEN(@Pasta) - CHARINDEX(N'\', REVERSE(@Pasta)) + 1);
+END
+
+DECLARE @dir TABLE (nome nvarchar(512), profundidade int, arquivo int);
+INSERT @dir EXEC master.dbo.xp_dirtree @Pasta, 1, 1;
+
+IF @Prefixo IS NULL
+    SELECT @Prefixo = MAX(LEFT(nome, 29)) FROM @dir WHERE arquivo = 1 AND nome LIKE N'XE[_]Deak[_]Venda[_]%.xel';
+
+IF @Prefixo IS NULL
+BEGIN
+    SET @msg = N'ETAPA 6A: nenhum arquivo XE_Deak_Venda_*.xel encontrado em ' + @Pasta;
+    RAISERROR(@msg, 16, 1);
     RETURN;
 END
 
+IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto') IS NULL
+    CREATE TABLE aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto (
+        id         bigint IDENTITY(1,1) NOT NULL PRIMARY KEY,
+        arquivo    nvarchar(400) NOT NULL,
+        evento     nvarchar(60)  NULL,
+        event_data nvarchar(max) NULL);
+
+SET @msg = N'ETAPA 6A: lendo ' + @Pasta + @Prefixo + N'*.xel';
+RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+DECLARE arq CURSOR LOCAL FAST_FORWARD FOR
+    SELECT nome FROM @dir WHERE arquivo = 1 AND nome LIKE REPLACE(@Prefixo, N'_', N'[_]') + N'%.xel' ORDER BY nome;
+OPEN arq; FETCH arq INTO @f;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    IF EXISTS (SELECT 1 FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto WHERE arquivo = @f)
+    BEGIN
+        SET @msg = N'  ' + @f + N' ja carregado, pulando.';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+    END
+    ELSE
+    BEGIN
+        SET @msg = N'  carregando ' + @f + N' (' + CONVERT(varchar(8), GETDATE(), 108) + N')...';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+        SET @Arquivo = @Pasta + @f;
+        INSERT aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto (arquivo, evento, event_data)
+        SELECT @f, x.object_name, CAST(x.event_data AS nvarchar(max))
+        FROM sys.fn_xe_file_target_read_file(@Arquivo, NULL, NULL, NULL) AS x;
+        SET @n = @@ROWCOUNT;
+        SET @msg = N'  ' + @f + N': ' + CAST(@n AS nvarchar(12)) + N' eventos.';
+        RAISERROR(@msg, 0, 1) WITH NOWAIT;
+    END
+    FETCH arq INTO @f;
+END
+CLOSE arq; DEALLOCATE arq;
+
+SELECT arquivo, eventos = COUNT(*) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto GROUP BY arquivo ORDER BY arquivo;
+RAISERROR(N'ETAPA 6A OK. Proximo: ETAPA 6B.', 0, 1) WITH NOWAIT;
+GO
+
+
+/* ---------------------------------------------------------------------
+   ETAPA 6B - CONVERTER EM COLUNAS (lotes de 20.000 eventos)
+   Cria aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak.
+   Se cair no meio, rode de novo: continua do ultimo lote gravado.
+   --------------------------------------------------------------------- */
+USE master;
+SET NOCOUNT ON;
+DECLARE @msg nvarchar(2000), @Lote int = 20000, @ultimo bigint, @total bigint, @n int;
+
+-- tabela de uma tentativa antiga (sem a coluna id) e descartada
 IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak') IS NOT NULL
+   AND COL_LENGTH(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak', N'id') IS NULL
     DROP TABLE aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
 
-WITH x AS (
-    SELECT ed = CAST(event_data AS xml)
-    FROM sys.fn_xe_file_target_read_file(@Arquivo, NULL, NULL, NULL)
-)
-SELECT
-    seq        = ed.value('(event/action[@name="event_sequence"]/value)[1]', 'bigint'),
-    hora       = DATEADD(MINUTE, DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()), ed.value('(event/@timestamp)[1]', 'datetime2(3)')),
-    evento     = ed.value('(event/@name)[1]', 'nvarchar(60)'),
-    spid       = ed.value('(event/action[@name="session_id"]/value)[1]', 'int'),
-    transacao  = ed.value('(event/action[@name="transaction_id"]/value)[1]', 'bigint'),
-    objeto     = ed.value('(event/data[@name="object_name"]/value)[1]', 'nvarchar(256)'),
-    linhas     = ed.value('(event/data[@name="row_count"]/value)[1]', 'bigint'),
-    duracao_us = ed.value('(event/data[@name="duration"]/value)[1]', 'bigint'),
-    erro       = ed.value('(event/data[@name="error_number"]/value)[1]', 'int'),
-    texto      = COALESCE(
-                    ed.value('(event/data[@name="statement"]/value)[1]',  'nvarchar(max)'),
-                    ed.value('(event/data[@name="batch_text"]/value)[1]', 'nvarchar(max)'),
-                    ed.value('(event/data[@name="message"]/value)[1]',    'nvarchar(max)')),
-    texto_lote = ed.value('(event/action[@name="sql_text"]/value)[1]', 'nvarchar(max)'),
-    banco      = ed.value('(event/action[@name="database_name"]/value)[1]', 'nvarchar(128)'),
-    host       = ed.value('(event/action[@name="client_hostname"]/value)[1]', 'nvarchar(128)'),
-    programa   = ed.value('(event/action[@name="client_app_name"]/value)[1]', 'nvarchar(256)'),
-    login      = ed.value('(event/action[@name="username"]/value)[1]', 'nvarchar(128)')
-INTO aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak
-FROM x;
+IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak') IS NULL
+    CREATE TABLE aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak (
+        id bigint NOT NULL PRIMARY KEY, seq bigint, hora datetime2(3), evento nvarchar(60), spid int,
+        transacao bigint, objeto nvarchar(256), linhas bigint, duracao_us bigint, erro int,
+        texto nvarchar(max), texto_lote nvarchar(max), banco nvarchar(128), host nvarchar(128),
+        programa nvarchar(256), login nvarchar(128));
 
-SELECT * INTO #cap FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
+SELECT @total = MAX(id) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto;
+SELECT @ultimo = ISNULL(MAX(id), 0) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
+DECLARE @fuso int = DATEDIFF(MINUTE, GETUTCDATE(), GETDATE());
 
+WHILE @ultimo < @total
+BEGIN
+    INSERT aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak
+    SELECT TOP (@Lote)
+        b.id,
+        seq        = ed.value('(event/action[@name="event_sequence"]/value)[1]', 'bigint'),
+        hora       = DATEADD(MINUTE, @fuso, ed.value('(event/@timestamp)[1]', 'datetime2(3)')),
+        evento     = b.evento,
+        spid       = ed.value('(event/action[@name="session_id"]/value)[1]', 'int'),
+        transacao  = ed.value('(event/action[@name="transaction_id"]/value)[1]', 'bigint'),
+        objeto     = ed.value('(event/data[@name="object_name"]/value)[1]', 'nvarchar(256)'),
+        linhas     = ed.value('(event/data[@name="row_count"]/value)[1]', 'bigint'),
+        duracao_us = ed.value('(event/data[@name="duration"]/value)[1]', 'bigint'),
+        erro       = ed.value('(event/data[@name="error_number"]/value)[1]', 'int'),
+        texto      = COALESCE(
+                        ed.value('(event/data[@name="statement"]/value)[1]',  'nvarchar(max)'),
+                        ed.value('(event/data[@name="batch_text"]/value)[1]', 'nvarchar(max)'),
+                        ed.value('(event/data[@name="message"]/value)[1]',    'nvarchar(max)')),
+        texto_lote = ed.value('(event/action[@name="sql_text"]/value)[1]', 'nvarchar(max)'),
+        banco      = ed.value('(event/action[@name="database_name"]/value)[1]', 'nvarchar(128)'),
+        host       = ed.value('(event/action[@name="client_hostname"]/value)[1]', 'nvarchar(128)'),
+        programa   = ed.value('(event/action[@name="client_app_name"]/value)[1]', 'nvarchar(256)'),
+        login      = ed.value('(event/action[@name="username"]/value)[1]', 'nvarchar(128)')
+    FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto AS b
+    CROSS APPLY (SELECT ed = CAST(b.event_data AS xml)) AS x
+    WHERE b.id > @ultimo
+    ORDER BY b.id;
+
+    SET @n = @@ROWCOUNT;
+    IF @n = 0 BREAK;
+    SELECT @ultimo = MAX(id) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
+    SET @msg = N'  ' + CAST(@ultimo AS nvarchar(20)) + N' de ' + CAST(@total AS nvarchar(20))
+             + N' convertidos (' + CONVERT(varchar(8), GETDATE(), 108) + N')';
+    RAISERROR(@msg, 0, 1) WITH NOWAIT;
+END
+
+RAISERROR(N'ETAPA 6B OK. Proximo: ETAPA 6C.', 0, 1) WITH NOWAIT;
+GO
+
+
+/* ---------------------------------------------------------------------
+   ETAPA 6C - RESUMOS (2 grades pequenas: copie/salve e envie na thread)
+     Grade 1 - VENDEDORES: spids e horarios em que o SQL cita cada vendedor
+     Grade 2 - OBJETOS: tabelas/procedures mais executadas na captura inteira
+   --------------------------------------------------------------------- */
+USE master;
+SET NOCOUNT ON;
+DECLARE @Vendedores nvarchar(max) = N'ANDRESSA,ANDERSON C';    -- nomes como em deak.dbo.Usuario
+DECLARE @lista nvarchar(max) = @Vendedores + N',', @item nvarchar(256), @pos int;
 DECLARE @v TABLE (vendedor nvarchar(128));
-SET @lista = @Vendedores + N',';
 WHILE LEN(@lista) > 0
 BEGIN
     SET @pos = CHARINDEX(N',', @lista);
@@ -292,21 +395,39 @@ BEGIN
     IF @item <> N'' INSERT @v VALUES (@item);
 END
 
-SELECT RESUMO = 'SPIDS DOS VENDEDORES', v.vendedor, c.spid, c.programa,
+SELECT RESUMO = 'VENDEDORES', v.vendedor, c.spid, c.programa,
        eventos_citando = COUNT(*), primeira = MIN(c.hora), ultima = MAX(c.hora)
-FROM #cap AS c
-JOIN @v AS v ON c.texto LIKE N'%''' + v.vendedor + N'''%' OR c.texto_lote LIKE N'%''' + v.vendedor + N'''%'
+FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak AS c
+JOIN @v AS v ON c.texto LIKE N'%''' + v.vendedor + N'''%'
 GROUP BY v.vendedor, c.spid, c.programa
 ORDER BY v.vendedor, primeira;
 
-SELECT * FROM #cap ORDER BY hora, seq;
+SELECT RESUMO = 'OBJETOS', evento, objeto, execucoes = COUNT(*), linhas = SUM(linhas),
+       spids = COUNT(DISTINCT spid), primeira = MIN(hora), ultima = MAX(hora)
+FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak
+GROUP BY evento, objeto
+ORDER BY execucoes DESC;
+GO
 
 
+/* ---------------------------------------------------------------------
+   ETAPA 6D - EXPORTAR SO OS VENDEDORES
+   Preencha @Spids com os spids da grade VENDEDORES (6C) e, se quiser,
+   o intervalo de horario. Salve a grade como CSV e envie na thread.
+   --------------------------------------------------------------------- */
+USE master;
+SET NOCOUNT ON;
+DECLARE @Spids nvarchar(max) = N'';                  -- ex.: N'215,348'
+DECLARE @De    datetime2(3)  = NULL;                 -- ex.: '2026-12-10 11:00'
+DECLARE @Ate   datetime2(3)  = NULL;                 -- ex.: '2026-12-10 11:45'
 
-SET @msg = N'ETAPA 6 OK: ' + CAST((SELECT COUNT(*) FROM #cap) AS nvarchar(12))
-         + N' eventos gravados em aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak. Salve a grade CAPTURA como CSV. Proximo: ETAPA 7.';
-RAISERROR(@msg, 0, 1) WITH NOWAIT;
-DROP TABLE #cap;
+SELECT c.*
+FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak AS c
+WHERE (@Spids = N'' OR CHARINDEX(N',' + CAST(c.spid AS nvarchar(12)) + N',', N',' + REPLACE(@Spids, N' ', N'') + N',') > 0
+       OR c.texto LIKE N'%XE[_]MARCA%')
+  AND (@De  IS NULL OR c.hora >= @De)
+  AND (@Ate IS NULL OR c.hora <= @Ate)
+ORDER BY c.hora, c.seq;
 GO
 
 
@@ -332,4 +453,6 @@ GO
    ===================================================================== */
 -- IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak') IS NOT NULL
 --     DROP TABLE aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
+-- IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto') IS NOT NULL
+--     DROP TABLE aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto;
 GO
