@@ -315,12 +315,11 @@ GO
 /* ---------------------------------------------------------------------
    ETAPA 6B - CONVERTER EM COLUNAS (lotes de 20.000 eventos)
    Cria aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak.
+   Selecione o bloco INTEIRO (6B.1 e 6B.2, ate o segundo GO) e rode.
    Se cair no meio, rode de novo: continua do ultimo lote gravado.
    --------------------------------------------------------------------- */
+-- 6B.1: prepara a tabela (lote separado: uma tabela antiga, sem a coluna id, e descartada)
 USE master;
-SET NOCOUNT ON;
-DECLARE @msg nvarchar(2000), @Lote int = 20000, @ultimo bigint, @total bigint, @n int;
-
 -- tabela de uma tentativa antiga (sem a coluna id) e descartada
 IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak') IS NOT NULL
    AND COL_LENGTH(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak', N'id') IS NULL
@@ -332,6 +331,12 @@ IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak') IS NULL
         transacao bigint, objeto nvarchar(256), linhas bigint, duracao_us bigint, erro int,
         texto nvarchar(max), texto_lote nvarchar(max), banco nvarchar(128), host nvarchar(128),
         programa nvarchar(256), login nvarchar(128));
+GO
+
+-- 6B.2: converte em lotes
+USE master;
+SET NOCOUNT ON;
+DECLARE @msg nvarchar(2000), @Lote int = 20000, @ultimo bigint, @total bigint, @n int;
 
 SELECT @total = MAX(id) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto;
 SELECT @ultimo = ISNULL(MAX(id), 0) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
