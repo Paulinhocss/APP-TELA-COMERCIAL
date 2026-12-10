@@ -313,7 +313,7 @@ GO
 
 
 /* ---------------------------------------------------------------------
-   ETAPA 6B - CONVERTER EM COLUNAS (lotes de 20.000 eventos)
+   ETAPA 6B - CONVERTER EM COLUNAS (lotes de 50.000 eventos)
    Cria aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak.
    Selecione o bloco INTEIRO (6B.1 e 6B.2, ate o segundo GO) e rode.
    Se cair no meio, rode de novo: continua do ultimo lote gravado.
@@ -336,47 +336,58 @@ GO
 -- 6B.2: converte em lotes
 USE master;
 SET NOCOUNT ON;
-DECLARE @msg nvarchar(2000), @Lote int = 20000, @ultimo bigint, @total bigint, @n int;
+DECLARE @msg nvarchar(2000), @Lote int = 50000, @ultimo bigint, @total bigint, @n int;
 
 SELECT @total = MAX(id) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto;
 SELECT @ultimo = ISNULL(MAX(id), 0) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
 DECLARE @fuso int = DATEDIFF(MINUTE, GETUTCDATE(), GETDATE());
 
+-- o XML de cada evento e convertido UMA vez numa tabela temporaria do lote,
+-- e so depois os campos sao lidos (antes o SQL convertia o texto a cada campo)
+IF OBJECT_ID('tempdb..#x') IS NOT NULL DROP TABLE #x;
+CREATE TABLE #x (id bigint NOT NULL PRIMARY KEY, evento nvarchar(60), ed xml);
+
 WHILE @ultimo < @total
 BEGIN
-    INSERT aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak
-    SELECT TOP (@Lote)
-        b.id,
-        seq        = ed.value('(event/action[@name="event_sequence"]/value)[1]', 'bigint'),
-        hora       = DATEADD(MINUTE, @fuso, ed.value('(event/@timestamp)[1]', 'datetime2(3)')),
-        evento     = b.evento,
-        spid       = ed.value('(event/action[@name="session_id"]/value)[1]', 'int'),
-        transacao  = ed.value('(event/action[@name="transaction_id"]/value)[1]', 'bigint'),
-        objeto     = ed.value('(event/data[@name="object_name"]/value)[1]', 'nvarchar(256)'),
-        linhas     = ed.value('(event/data[@name="row_count"]/value)[1]', 'bigint'),
-        duracao_us = ed.value('(event/data[@name="duration"]/value)[1]', 'bigint'),
-        erro       = ed.value('(event/data[@name="error_number"]/value)[1]', 'int'),
-        texto      = COALESCE(
-                        ed.value('(event/data[@name="statement"]/value)[1]',  'nvarchar(max)'),
-                        ed.value('(event/data[@name="batch_text"]/value)[1]', 'nvarchar(max)'),
-                        ed.value('(event/data[@name="message"]/value)[1]',    'nvarchar(max)')),
-        texto_lote = ed.value('(event/action[@name="sql_text"]/value)[1]', 'nvarchar(max)'),
-        banco      = ed.value('(event/action[@name="database_name"]/value)[1]', 'nvarchar(128)'),
-        host       = ed.value('(event/action[@name="client_hostname"]/value)[1]', 'nvarchar(128)'),
-        programa   = ed.value('(event/action[@name="client_app_name"]/value)[1]', 'nvarchar(256)'),
-        login      = ed.value('(event/action[@name="username"]/value)[1]', 'nvarchar(128)')
+    TRUNCATE TABLE #x;
+    INSERT #x (id, evento, ed)
+    SELECT TOP (@Lote) b.id, b.evento, CAST(b.event_data AS xml)
     FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak_Bruto AS b
-    CROSS APPLY (SELECT ed = CAST(b.event_data AS xml)) AS x
     WHERE b.id > @ultimo
     ORDER BY b.id;
 
     SET @n = @@ROWCOUNT;
     IF @n = 0 BREAK;
-    SELECT @ultimo = MAX(id) FROM aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak;
+
+    INSERT aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak
+    SELECT
+        x.id,
+        seq        = x.ed.value('(event/action[@name="event_sequence"]/value/text())[1]', 'bigint'),
+        hora       = DATEADD(MINUTE, @fuso, x.ed.value('(event/@timestamp)[1]', 'datetime2(3)')),
+        evento     = x.evento,
+        spid       = x.ed.value('(event/action[@name="session_id"]/value/text())[1]', 'int'),
+        transacao  = x.ed.value('(event/action[@name="transaction_id"]/value/text())[1]', 'bigint'),
+        objeto     = x.ed.value('(event/data[@name="object_name"]/value/text())[1]', 'nvarchar(256)'),
+        linhas     = x.ed.value('(event/data[@name="row_count"]/value/text())[1]', 'bigint'),
+        duracao_us = x.ed.value('(event/data[@name="duration"]/value/text())[1]', 'bigint'),
+        erro       = x.ed.value('(event/data[@name="error_number"]/value/text())[1]', 'int'),
+        texto      = COALESCE(
+                        x.ed.value('(event/data[@name="statement"]/value/text())[1]',  'nvarchar(max)'),
+                        x.ed.value('(event/data[@name="batch_text"]/value/text())[1]', 'nvarchar(max)'),
+                        x.ed.value('(event/data[@name="message"]/value/text())[1]',    'nvarchar(max)')),
+        texto_lote = x.ed.value('(event/action[@name="sql_text"]/value/text())[1]', 'nvarchar(max)'),
+        banco      = x.ed.value('(event/action[@name="database_name"]/value/text())[1]', 'nvarchar(128)'),
+        host       = x.ed.value('(event/action[@name="client_hostname"]/value/text())[1]', 'nvarchar(128)'),
+        programa   = x.ed.value('(event/action[@name="client_app_name"]/value/text())[1]', 'nvarchar(256)'),
+        login      = x.ed.value('(event/action[@name="username"]/value/text())[1]', 'nvarchar(128)')
+    FROM #x AS x;
+
+    SELECT @ultimo = MAX(id) FROM #x;
     SET @msg = N'  ' + CAST(@ultimo AS nvarchar(20)) + N' de ' + CAST(@total AS nvarchar(20))
              + N' convertidos (' + CONVERT(varchar(8), GETDATE(), 108) + N')';
     RAISERROR(@msg, 0, 1) WITH NOWAIT;
 END
+DROP TABLE #x;
 
 RAISERROR(N'ETAPA 6B OK. Proximo: ETAPA 6C.', 0, 1) WITH NOWAIT;
 GO
