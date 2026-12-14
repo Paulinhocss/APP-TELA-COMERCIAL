@@ -7,6 +7,7 @@
   COMO USAR: selecione o bloco de UMA etapa (de "ETAPA n" ate o GO dela) e aperte F5.
   Siga a ordem. Cada etapa diz na aba Mensagens se deu certo.
 
+    ETAPA 0 - DESCOBRIR os spids de um usuario do Deak (opcional, recomendado)
     ETAPA 1 - CRIAR a sessao (uma vez)
     ETAPA 2 - INICIAR a captura e conferir se esta gravando
     ETAPA 3 - MARCAR etapa da venda (opcional, quantas vezes quiser)
@@ -14,12 +15,56 @@
     ETAPA 5 - PARAR a captura
     ETAPA 6A/6B/6C/6D - GERAR BASE em partes (carregar, converter, resumir, exportar)
     ETAPA 7 - EXCLUIR a sessao
-    ETAPA 8 - LIMPAR a base gerada (opcional, quando a analise acabar)
+    ETAPA 8 - LIMPAR a base gerada (rode ANTES de uma nova captura)
 
   So observa o Deak: nada e gravado no banco deak. A ETAPA 6 grava a captura
   em tabelas do banco auxiliar aplicacoes (dbo.Aplicativo_XE_CapturaVendaDeak*).
   Os arquivos .xel ficam na pasta de LOG do SQL Server (a conta do servico sempre grava la).
 */
+
+
+/* =====================================================================
+   ETAPA 0 - DESCOBRIR OS SPIDS DE UM USUARIO DO DEAK (opcional, recomendado)
+   Todos entram no SQL com o mesmo login, mas cada acao no Deak grava
+   "insert UsuarioLog values('<USUARIO>', ...)". Este bloco observa por 2 minutos
+   o ultimo comando de cada conexao e lista as que citam o usuario.
+   1) Rode a consulta 0A para achar o nome exato do usuario.
+   2) Preencha @Usuario no 0B, rode e PECA PARA O USUARIO MEXER NO DEAK
+      (abrir um orcamento, pesquisar cliente) durante os 2 minutos.
+   3) Copie os spids da grade para @Spids na ETAPA 1.
+   So leitura.
+   ===================================================================== */
+
+-- 0A: nome exato no Deak
+SELECT Usuario, Nome, Funcao FROM deak.dbo.Usuario WHERE Usuario LIKE N'FLAVIO%' OR Nome LIKE N'%FLAVIO%' OR Nome LIKE N'%FLÁVIO%';
+GO
+
+-- 0B: spids do usuario
+USE master;
+SET NOCOUNT ON;
+DECLARE @Usuario nvarchar(128) = N'FLAVIO';        -- nome exato da consulta 0A
+DECLARE @Segundos int = 120;
+DECLARE @fim datetime = DATEADD(SECOND, @Segundos, GETDATE());
+DECLARE @achados TABLE (spid int PRIMARY KEY, programa nvarchar(256), visto_em datetime, comando nvarchar(400));
+
+RAISERROR(N'Observando por 2 minutos. Peca para o usuario mexer no Deak agora.', 0, 1) WITH NOWAIT;
+WHILE GETDATE() < @fim
+BEGIN
+    INSERT @achados (spid, programa, visto_em, comando)
+    SELECT s.session_id, s.program_name, GETDATE(), LEFT(t.text, 400)
+    FROM sys.dm_exec_sessions AS s
+    JOIN sys.dm_exec_connections AS c ON c.session_id = s.session_id
+    CROSS APPLY sys.dm_exec_sql_text(c.most_recent_sql_handle) AS t
+    WHERE s.host_name = N'SRV-CPL-005'
+      AND s.program_name IN (N'DKMenu', N'VendasCaixa.exe')
+      AND t.text LIKE N'%UsuarioLog%''' + @Usuario + N'''%'
+      AND NOT EXISTS (SELECT 1 FROM @achados a WHERE a.spid = s.session_id);
+    WAITFOR DELAY '00:00:01';
+END
+
+SELECT ETAPA0 = 'SPIDS DO USUARIO', usuario = @Usuario, * FROM @achados ORDER BY visto_em;
+SELECT spids_para_etapa1 = STUFF((SELECT N',' + CAST(spid AS nvarchar(12)) FROM @achados ORDER BY spid FOR XML PATH('')), 1, 1, N'');
+GO
 
 
 /* =====================================================================
@@ -464,7 +509,8 @@ GO
 
 
 /* =====================================================================
-   ETAPA 8 - LIMPAR A BASE GERADA (opcional, so quando a analise acabar)
+   ETAPA 8 - LIMPAR A BASE GERADA (rode ANTES de uma nova captura,
+             senao a 6A/6B misturam a captura antiga com a nova)
    Tire o comentario das 2 linhas abaixo para rodar.
    ===================================================================== */
 -- IF OBJECT_ID(N'aplicacoes.dbo.Aplicativo_XE_CapturaVendaDeak') IS NOT NULL
