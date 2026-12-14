@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck",
     "preview": "vite preview --host 0.0.0.0",
-    "test": "tsx --test src/domain/orcamento.test.ts src/server/domain/dominio.test.ts",
+    "test": "tsx --test src/domain/orcamento.test.ts src/server/domain/dominio.test.ts src/modulos/comercial/catalogo.test.ts",
+    "test:catalogo": "node --import tsx --test src/modulos/comercial/catalogo.test.ts",
     "dev:abrir": "node scripts/abrir-tela.mjs"
   },
   "dependencies": {
